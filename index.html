@@ -86,6 +86,9 @@ dialog label{display:block;margin-top:10px;font-size:.85rem;color:var(--muted)}
 dialog input{display:block;width:100%;margin-top:4px;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:7px 10px}
 dialog .row{display:flex;gap:8px;margin-top:16px;justify-content:flex-end}
 dialog .small{font-size:.8rem;margin:10px 0 0}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.chips button{display:flex;gap:6px;align-items:center}
+.chips i{width:10px;height:10px;border-radius:50%;display:block}
 @media(max-width:560px){.day{min-height:56px;padding:4px}.pip{width:6px;height:6px}}
 </style>
 </head>
@@ -95,7 +98,7 @@ dialog .small{font-size:.8rem;margin:10px 0 0}
     <h1 id="title">Keep track</h1>
     <div class="tools">
       <select id="tracker" aria-label="Tracker" hidden></select>
-      <input type="color" id="accent" title="Accent colour" aria-label="Accent colour">
+      <input type="color" id="accent" title="Colour (for the selected tracker)" aria-label="Colour">
       <span id="status" class="status" role="status"></span>
       <button id="settings" title="Save changes to GitHub">GitHub</button>
       <button id="reload" title="Reload data file">Reload</button>
@@ -298,6 +301,33 @@ const levelOf = (c, max) => !c ? 0 : max <= 4 ? Math.min(c, 4) : Math.max(1, Mat
 function pips(c, limit = 40) {
   return Array.from({length: Math.min(c, limit)}, () => '<span class="pip"></span>').join('') + (c > limit ? `<em>+${c - limit}</em>` : '');
 }
+
+/* ---- Per-tracker colours ---- */
+const PALETTE = ['#2f8f5b','#3b7dd8','#e07a2f','#a855c7','#d94f70','#c9a227','#16a5a5','#7a8b2e','#8b5e3c','#6366f1'];
+function colorOf(t) {
+  return read('kt-c-' + t) || PALETTE[Math.max(0, Object.keys(S.data).sort().indexOf(t)) % PALETTE.length];
+}
+function applyAccent() {
+  const c = S.tracker === ALL ? (read('kt-accent') || DEFAULT_ACCENT) : colorOf(S.tracker);
+  document.documentElement.style.setProperty('--accent', c); $('#accent').value = c;
+}
+function cellStyle(k, c, max) {                       // "All" view: colour bands per tracker
+  if (S.tracker !== ALL || !c) return '';
+  const parts = Object.entries(S.data).map(([t, m]) => [t, m[k] || 0]).filter(p => p[1] > 0);
+  const pct = [0, 30, 55, 78, 100][levelOf(c, max)];
+  const col = t => `color-mix(in srgb,${colorOf(t)} ${pct}%,var(--empty))`;
+  if (parts.length < 2) return parts.length ? `background:${col(parts[0][0])}` : '';
+  let a = 0;
+  return `background:linear-gradient(135deg,${parts.map(([t, n]) => { const s = a; a += n / c * 100; return `${col(t)} ${s}% ${a}%`; }).join(',')})`;
+}
+function pipsFor(k, c, limit = 40) {
+  if (S.tracker !== ALL || Object.keys(S.data).length < 2) return pips(c, limit);
+  let out = '', n = 0;
+  for (const [t, m] of Object.entries(S.data)) for (let i = 0; i < (m[k] || 0) && n < limit; i++, n++)
+    out += `<span class="pip" style="background:${colorOf(t)};box-shadow:0 0 0 1.5px var(--bg)" title="${esc(t)}"></span>`;
+  return out + (c > limit ? `<em>+${c - limit}</em>` : '');
+}
+
 function streaks(map) {
   const days = Object.keys(map).filter(k => map[k] > 0).map(dayIdx).sort((a, b) => a - b);
   let best = 0, run = 0, prev = null;
@@ -310,6 +340,7 @@ function streaks(map) {
 /* ---- Rendering ---- */
 function render() {
   syncSelect();
+  applyAccent();
   const el = $('#content');
   const keepScroll = document.querySelector('.scroll')?.scrollLeft || 0;
   if (!S.loaded) { el.innerHTML = emptyState(); return; }
@@ -334,6 +365,10 @@ function render() {
     <div class="stat"><b>${st.cur}</b><span>current streak</span></div>
     <div class="stat"><b>${st.best}</b><span>longest streak</span></div></div>`;
 
+  if (S.tracker === ALL && Object.keys(S.data).length > 1) html += `<div class="chips">${Object.entries(S.data).map(([t, m]) => {
+    const n = Object.entries(m).filter(([k]) => inPeriod(k)).reduce((a, [, v]) => a + v, 0);
+    return `<button data-tr="${esc(t)}"><i style="background:${colorOf(t)}"></i>${esc(t)} · ${n}</button>`; }).join('')}</div>`;
+
   html += `<div class="panel">${S.view === 'year' ? yearView(map, y) : monthView(map, y, m)}</div>`;
   if (S.view === 'year') html += `<div class="panel">${monthBars(map, y)}</div>`;
   html += `<div class="panel detail" id="detail">${detail(map)}</div>`;
@@ -349,7 +384,7 @@ function yearView(map, y) {
   let cells = '<div class="cell blank"></div>'.repeat(off);
   for (let m = 0; m < 12; m++) for (let d = 1; d <= dim(y, m); d++) {
     const k = key(y, m, d), c = map[k] || 0;
-    cells += `<div class="cell l${levelOf(c, max)}${k === TODAY ? ' today' : ''}${k === S.sel ? ' sel' : ''}" data-d="${k}" tabindex="-1" title="${c} on ${fmtDate(k)}"></div>`;
+    cells += `<div class="cell l${levelOf(c, max)}${k === TODAY ? ' today' : ''}${k === S.sel ? ' sel' : ''}" data-d="${k}" style="${cellStyle(k, c, max)}" tabindex="-1" title="${c} on ${fmtDate(k)}"></div>`;
   }
   let labs = '';
   for (let m = 0; m < 12; m++) {
@@ -381,8 +416,8 @@ function monthView(map, y, m) {
   let cells = '<div class="day out"></div>'.repeat(off);
   for (let d = 1; d <= dim(y, m); d++) {
     const k = key(y, m, d), c = map[k] || 0;
-    cells += `<div class="day l${levelOf(c, max)}${k === TODAY ? ' today' : ''}${k === S.sel ? ' sel' : ''}" data-d="${k}" title="${c} on ${fmtDate(k)}">
-      <small>${d}</small><div class="pips">${pips(c, 12)}</div></div>`;
+    cells += `<div class="day l${levelOf(c, max)}${k === TODAY ? ' today' : ''}${k === S.sel ? ' sel' : ''}" data-d="${k}" style="${cellStyle(k, c, max)}" title="${c} on ${fmtDate(k)}">
+      <small>${d}</small><div class="pips">${pipsFor(k, c, 12)}</div></div>`;
   }
   return `<div class="mcal">${head}${cells}</div>`;
 }
@@ -394,7 +429,7 @@ function detail(map) {
   else if (!t) ctl = `<span class="muted">Pick a tracker to edit</span>`;
   else ctl = `<button data-act="dec" ${c ? '' : 'disabled'} aria-label="Remove one">−1</button><button data-act="inc" class="on" aria-label="Add one">+1</button>`;
   return `<div><b>${fmtDate(S.sel)}</b><div class="muted">${c ? c + (c === 1 ? ' time' : ' times') : 'Nothing logged'}</div></div>
-    <div class="pips">${pips(c)}</div><div class="ctl">${ctl}</div>`;
+    <div class="pips">${pipsFor(S.sel, c)}</div><div class="ctl">${ctl}</div>`;
 }
 
 function emptyState() {
@@ -406,7 +441,8 @@ function emptyState() {
 
 /* ---- Events ---- */
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-nav],[data-view],[data-d],[data-month],[data-act]'); if (!t) return;
+  const t = e.target.closest('[data-nav],[data-view],[data-d],[data-month],[data-act],[data-tr]'); if (!t) return;
+  if (t.dataset.tr) { S.tracker = t.dataset.tr; render(); return; }
   if (t.dataset.act) {
     const a = t.dataset.act;
     if (a === 'inc') change(1); else if (a === 'dec') change(-1); else openSettings();
@@ -438,17 +474,19 @@ addEventListener('dragleave', () => document.body.classList.remove('drop'));
 addEventListener('drop', async e => { e.preventDefault(); document.body.classList.remove('drop');
   const f = e.dataTransfer.files[0]; if (f) setData(await f.text()); });
 
-/* ---- Theme and accent (remembered in this browser) ---- */
+/* ---- Theme and colours (remembered in this browser) ---- */
 function store(k, v) { try { v === undefined ? localStorage.getItem(k) : localStorage.setItem(k, v); } catch {} }
 function read(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function setTheme(t) { document.documentElement.dataset.theme = t; $('#theme').textContent = t === 'dark' ? 'Light' : 'Dark'; store('kt-theme', t); }
 setTheme(read('kt-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
 $('#theme').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
-function setAccent(c) { document.documentElement.style.setProperty('--accent', c); $('#accent').value = c; store('kt-accent', c); }
-setAccent(read('kt-accent') || DEFAULT_ACCENT);
-$('#accent').oninput = e => setAccent(e.target.value);
+$('#accent').oninput = e => {
+  const c = e.target.value;
+  S.tracker === ALL ? store('kt-accent', c) : store('kt-c-' + S.tracker, c);
+  applyAccent();
+};
+applyAccent();
 
-/* ---- Load ---- */
 /* ---- GitHub settings dialog ---- */
 const dlg = $('#dlg');
 function guess() {                       // pre-fill repo when served from <user>.github.io/<repo>/
